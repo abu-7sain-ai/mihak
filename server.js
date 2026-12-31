@@ -257,7 +257,10 @@ function syncAiStatus(now = Date.now()) {
   return st;
 }
 let tg = null;
-const telegram = () => (tg ||= createTelegram({ log }));
+// المشروع موقوف (أرشيف): بدون جولات ولا صفقات ولا تنبيهات ولا كتابة على db.json. يرجع يشتغل بـ MIHAK_ACTIVE=1
+let frozen = false;
+const SILENT = { enabled: false, sendMessage: async () => ({ ok: false, skipped: true }) };
+const telegram = () => (frozen ? SILENT : (tg ||= createTelegram({ log })));
 
 // ── السجل ────────────────────────────────────────────────────────────────────
 const ts = () => new Date().toISOString();
@@ -346,7 +349,7 @@ function loadDb() {
 
 let saving = false;
 async function saveDb() {
-  if (saving) return;
+  if (frozen || saving) return;   // المشروع موقوف: db.json ما ينكتب عليه أبداً
   saving = true;
   try {
     const tmp = DB_PATH + '.tmp';
@@ -1543,6 +1546,12 @@ function clientSnapshot() {
 const app = express();
 const server = http.createServer(app);
 app.use(express.json({ limit: '100kb' }));
+// المشروع موقوف: قراءة بس. كل فعل أو إشارة أو أداة MCP مرفوضة
+app.use((req, res, next) => {
+  if (!frozen) return next();
+  if (!['GET', 'HEAD'].includes(req.method) || /^\/(mcp|api\/fable)(\/|$)/i.test(req.path)) return res.status(503).json({ error: 'المِحَك موقوف — للقراءة بس' });
+  next();
+});
 
 // كلمة سر اللوحة (اختياري لكن مطلوب على أي سيرفر خارجي)
 const AUTH_COOKIE = 'gt_auth';
@@ -1613,7 +1622,7 @@ app.use((req, res, next) => {
 // الملفات المسموح عرضها فقط (التطبيق القديم كان يعرض كل المجلد، ومنه المفاتيح)
 app.get('/', (_req, res) => res.sendFile(path.join(__dirname, 'index.html')));
 
-app.get('/api/health', (_req, res) => res.json({ status: 'ok', mode: DEMO ? 'demo' : 'live', uptime: Math.round(process.uptime()) }));
+app.get('/api/health', (_req, res) => res.json({ status: 'ok', ...(frozen ? { frozen: true } : {}), mode: DEMO ? 'demo' : 'live', uptime: Math.round(process.uptime()) }));
 app.get('/api/state', (_req, res) => res.json(clientSnapshot()));
 
 function resetAllBots() {
@@ -1988,7 +1997,18 @@ async function shutdown(sig) {
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-function start() { server.listen(PORT, main); }
+// التشغيل الموقوف: نقرا النتائج المحفوظة ونعرضها، وبس (ما فيه سوق ولا مؤقتات)
+function mainFrozen() {
+  loadDb();
+  universe = state.system.universe || [];
+  state.system.nextDecisionAt = null;
+  log.info('المِحَك موقوف: قراءة بس — بدون صفقات ولا تنبيهات ولا كتابة (MIHAK_ACTIVE=1 يرجّعه)');
+}
+
+function start() {
+  frozen = !DEMO && ENV.MIHAK_ACTIVE !== '1';
+  server.listen(PORT, frozen ? mainFrozen : main);
+}
 if (require.main === module) start();
 
 module.exports = { start, app, server, _internals: { BOT, BOTS, setupFunding, setFunding: f => { funding = f; }, runTrendVolBot, fundingCheck, aiStatus, aiActive, syncAiStatus, checkTimeouts, loadDb, saveDb, maestroNow, maestroDesc, blockReason, updateRegime, weeklySummary, announceDeploy, setTelegram: t => { tg = t; }, actions, runCodeBots, openFableRound, submitFableDecision, missFableRound, fairComparison, fableSummary, fableRound: () => fableRound, clampPlan, state: () => state, enterTrade, closeTrade, onPrice, handleStrategySignal, clientSnapshot, decisionCycle, meetingStats, closeOpportunity, setMarket: m => { market = m; }, setUniverse: u => { universe = u; } } };
